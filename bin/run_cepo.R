@@ -51,23 +51,83 @@ exprs_mat <- as.matrix(assay(sce, assay_name))
 cell_types <- as.character(colData(sce)[[cell_type_col]])
 
 cat("Cell type distribution:\n")
-print(table(cell_types))
+ct_counts <- table(cell_types)
+print(ct_counts)
+
+# Cepo drops (NA-fills) any cell type with fewer than minCells (= 20, Cepo's default) cells, and a
+# single all-NA column turns every cell type's statistic into NA. Fail early with a clear message.
+CEPO_MIN_CELLS <- 20
+too_small <- ct_counts[ct_counts < CEPO_MIN_CELLS]
+if (length(too_small) > 0) {
+  stop("Cepo needs >= ", CEPO_MIN_CELLS, " cells per cell type; too small: ",
+       paste(sprintf("%s (%d)", names(too_small), as.integer(too_small)), collapse = ", "),
+       ". Raise --min_cells_per_celltype or merge these cell types upstream.")
+}
+
+# Cepo's fast p-values bootstrap the cell labels *with replacement*. A cell type with only a few
+# dozen cells regularly falls below minCells in some bootstrap, and one such bootstrap makes every
+# p-value (for every cell type) NA. Below ~50 cells this is likely with 100 bootstraps.
+CEPO_PVAL_SAFE_CELLS <- 50
+if (!is.null(compute_pvalue) && compute_pvalue > 0) {
+  marginal <- ct_counts[ct_counts < CEPO_PVAL_SAFE_CELLS]
+  if (length(marginal) > 0) {
+    cat("WARNING: cell types with <", CEPO_PVAL_SAFE_CELLS, "cells:",
+        paste(sprintf("%s (%d)", names(marginal), as.integer(marginal)), collapse = ", "), "\n",
+        "WARNING: Cepo's bootstrap p-values will likely be NA for ALL cell types.\n",
+        "WARNING: Cepo stats (cepo_norm) are unaffected; the cepo_s variant needs the p-values.\n")
+  }
+}
+
+# Cepo wraps its results in S4Vectors::DataFrame(), whose check.names=TRUE rewrites non-syntactic
+# names (e.g. "IN-CGE" -> "IN.CGE", "5HT" -> "X5HT"); its own bootstrap then indexes by the
+# original name and crashes ("subscript contains invalid names"). Run Cepo on syntactic
+# placeholders and map back afterwards. Placeholders are zero-padded and assigned in sorted label
+# order, so Cepo sees the cell types in the same order as before (identical RNG use / results).
+orig_labels <- sort(unique(cell_types))
+placeholders <- sprintf("ct%03d", seq_along(orig_labels))
+cat("Cell type placeholder mapping (Cepo is run on placeholders):\n")
+print(data.frame(placeholder = placeholders, cell_type = orig_labels), row.names = FALSE)
+
+restore_labels <- function(x) {
+  restored <- orig_labels[match(x, placeholders)]
+  if (anyNA(restored)) {
+    stop("Could not map Cepo output columns back to cell type labels: ",
+         paste(x[is.na(restored)], collapse = ", "))
+  }
+  restored
+}
 
 set.seed(602)
 
 cepo_results <- Cepo(
   exprsMat        = exprs_mat,
-  cellTypes       = cell_types,
+  cellTypes       = placeholders[match(cell_types, orig_labels)],
   computePvalue   = compute_pvalue,
   prefilter_pzero = prefilter_pzero
 )
 
+colnames(cepo_results$stats) <- restore_labels(colnames(cepo_results$stats))
+if (!is.null(cepo_results$pvalues)) {
+  colnames(cepo_results$pvalues) <- restore_labels(colnames(cepo_results$pvalues))
+}
+if (!is.null(cepo_results$geneStatistics)) {
+  names(cepo_results$geneStatistics) <- restore_labels(names(cepo_results$geneStatistics))
+}
+
+if (!is.null(cepo_results$pvalues) && all(is.na(as.matrix(cepo_results$pvalues)))) {
+  cat("WARNING: all Cepo p-values are NA (a bootstrap resample dropped a small cell type below",
+      CEPO_MIN_CELLS, "cells).\n",
+      "WARNING: cepo_norm is still valid; cepo_s will fail. Merge/drop small cell types or raise",
+      "--min_cells_per_celltype to ~", CEPO_PVAL_SAFE_CELLS, ".\n")
+}
+
 saveRDS(cepo_results, file = output_rds)
 
 write_matrix <- function(mat, path) {
-  df <- as.data.frame(mat)
-  df$gene <- rownames(df)
-  df <- df[, c("gene", setdiff(names(df), "gene")), drop = FALSE]
+  # Go via a base matrix and check.names = FALSE: as.data.frame() on a DataFrame applies
+  # make.names() by default, which would mangle labels like "IN-CGE" in the CSV header.
+  m <- as.matrix(mat)
+  df <- data.frame(gene = rownames(m), m, check.names = FALSE, stringsAsFactors = FALSE)
   rownames(df) <- NULL
   write.table(df, path, sep = ",", row.names = FALSE, col.names = TRUE, quote = FALSE)
   cat("Wrote", path, ":", nrow(df), "genes x", ncol(df) - 1, "cell types\n")

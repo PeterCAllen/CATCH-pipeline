@@ -57,6 +57,14 @@ esw   <- as.matrix(dt_stats[, ..annot_cols])
 pvals <- as.matrix(dt_pvals[, ..annot_cols])
 rownames(esw) <- common_genes
 
+all_na_cols <- annot_cols[colSums(!is.na(pvals)) == 0]
+if (length(all_na_cols) > 0) {
+  stop("Cepo p-values are entirely NA for: ", paste(all_na_cols, collapse = ", "),
+       ". This happens when a cell type is small enough (< ~50 cells) that Cepo's bootstrap ",
+       "drops it below 20 cells. Merge/drop small cell types, raise --min_cells_per_celltype ",
+       "to ~50, or use --conldsc_cepo_variant cepo_norm (which does not need p-values).")
+}
+
 out <- esw_star(esw, pvals)
 out <- cbind(data.frame(gene = common_genes, stringsAsFactors = FALSE), out)
 

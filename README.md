@@ -182,6 +182,12 @@ adata.var_names_make_unique()
 (`bin/subset_h5ad.py --gene_id_col <column>` does the same while subsetting.) It also
 needs cell type labels in the `obs` column given by `--cell_type_col`.
 
+Cell types with fewer than `--min_cells_per_celltype` cells (default 20, also Cepo's own
+minimum) are dropped. Cell types with 20–50 cells work for the default `cepo_norm`
+variant, but Cepo's bootstrap p-values (needed by `--conldsc_cepo_variant cepo_s`)
+resample labels with replacement and will come back NA. For `cepo_s`, aim for ≥50 cells
+per cell type (merge small types or raise `--min_cells_per_celltype`).
+
 If you already have pre-formatted GWAS files (as consortium GWAS are often
 distributed), skip the pipeline's own reformatting and pass them directly instead of
 `--gwas_sumstats`:
